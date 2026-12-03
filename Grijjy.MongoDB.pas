@@ -6,7 +6,7 @@ unit Grijjy.MongoDB;
 interface
 
 uses
-  System.SysUtils, System.SyncObjs, System.Generics.Collections, Grijjy.Bson, Grijjy.Bson.IO, Grijjy.MongoDB.Protocol,
+  System.SysUtils, System.SyncObjs, System.Generics.Collections, Grijjy.Bson, Grijjy.Bson.IO, Grijjy.MongoDB.Protocol,  Grijjy.MongoDB.Compressors,
   Grijjy.MongoDB.Queries;
 
 type
@@ -960,8 +960,9 @@ type
     Password: string;
 
     ApplicationName: string;
-    UseSnappyCompression: Boolean;
-    UseZlibCompression: Boolean;
+    UseSnappyCompression,
+    UseZlibCompression,
+    UseZStdCompression : Boolean;
     GlobalReadPreference: tgoMongoReadPreference;
   public
     { Creates a settings record with the default settings }
@@ -1924,9 +1925,17 @@ begin
   Result.Password := '';
   Result.GlobalReadPreference := tgoMongoReadPreference.Primary;
   Result.ApplicationName := '';
-  Result.UseSnappyCompression := True; // snappy has priority over zlib if both are set
-  Result.UseZlibCompression := false;
+
+  // Priority will be Zstd -> Snappy -> Zlib -> None
+  // but we disable Zlib, zStd is better than Zlib and uses less cpu.
+
+  Result.UseZStdCompression := ZStd_implemented;
+  Result.UseSnappyCompression := Snappy_Implemented; // snappy has priority over zlib if both are set
+  Result.UseZlibCompression := False; //             outdated/undesirable
 end;
+
+
+
 
 function TgoMongoClient.EmptyCursor: igoMongoCursor;
 var
@@ -1965,6 +1974,8 @@ begin
   ProtocolSettings.ApplicationName := ASettings.ApplicationName;
   ProtocolSettings.UseSnappyCompression := ASettings.UseSnappyCompression;
   ProtocolSettings.UseZlibCompression := ASettings.UseZlibCompression;
+  ProtocolSettings.UseZStdCompression := ASettings.UseZStdCompression;
+
   FProtocol := tgoMongoProtocol.Create(AHost, APort, ProtocolSettings);
   CreateGuid(flsID);
   fInTransaction := false;

@@ -23,8 +23,6 @@ How to update the dll's:
 -Observe that the following new files are added to the solution and included in the VCS:
 -Core/Compression/Snappy/lib/win/snappy32.dll
 -Core/Compression/Snappy/lib/win/snappy64.dll     etcetera.
-
-
 ************************************************************************ }
 
 type
