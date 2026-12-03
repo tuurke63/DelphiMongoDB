@@ -33,7 +33,8 @@ const
 const
   CompressorID_Snappy = 1;
   CompressorID_Zlib = 2;
-  CompressorID_Highest = CompressorID_Zlib;
+  CompressorID_ZStd = 3;
+  CompressorID_Highest = CompressorID_ZStd;
 
 type
 
@@ -162,8 +163,9 @@ type
 
     ApplicationName: string;
 
-    UseSnappyCompression: Boolean;
-    UseZlibCompression: Boolean;
+    UseSnappyCompression,
+    UseZlibCompression,
+    UseZStdCompression : Boolean;
 
   end;
 
@@ -205,7 +207,7 @@ type
     FMaxWireVersion: Integer;
     FMaxWriteBatchSize: Integer;
     FMaxMessageSizeBytes: Integer;
-    fServerknowsZlib, fServerknowsSnappy: Boolean;
+    fServerknowsZlib, fServerknowsSnappy, fServerknowsZStd: Boolean;
     rec__1: Integer;
     fSupportsReplication: Boolean;
 
@@ -490,6 +492,7 @@ begin
   FMaxMessageSizeBytes := DEF_MAX_MSG_SIZE;
   fServerknowsZlib := False;
   fServerknowsSnappy := False;
+  fServerknowsZStd := False;
   fSupportsReplication := False;
 end;
 
@@ -1049,9 +1052,16 @@ begin
     Writer.WriteString('platform', 'Delphi');
     Writer.WriteEndDocument; // client}
 
-    if (FSettings.UseSnappyCompression and Snappy_Implemented) or (FSettings.UseZlibCompression and ZLIB_Implemented) then
+    //Do we support any compression at all?
+    if (FSettings.UseSnappyCompression and Snappy_Implemented) or
+       (FSettings.UseZlibCompression and ZLIB_Implemented) or
+       (FSettings.UseZStdCompression and ZStd_Implemented)
+     then
     begin
+      //in order of precedence
       Writer.WriteStartarray('compression');
+      if (FSettings.UseZStdCompression and Zstd_Implemented) then
+        Writer.WriteString('zstd');
       if (FSettings.UseSnappyCompression and Snappy_Implemented) then
         Writer.WriteString('snappy');
       if (FSettings.UseZlibCompression and ZLIB_Implemented) then
@@ -1068,9 +1078,7 @@ begin
       if not Doc.IsNil then
       begin
         debug := Doc.ToJson;
-
         fSupportsReplication := Doc.Contains('setName');
-
         if Doc.Contains('maxWireVersion') then
           FMaxWireVersion := Doc['maxWireVersion'].AsInteger;
         if Doc.Contains('minWireVersion') then
@@ -1088,6 +1096,8 @@ begin
             Value := Compressions[I];
             if Value.IsString then
             begin
+              if Value.AsString = 'zstd' then
+                fServerknowsZstd := True;
               if Value.AsString = 'snappy' then
                 fServerknowsSnappy := True;
               if Value.AsString = 'zlib' then
@@ -1280,8 +1290,10 @@ end;
 
 function TgoMongoProtocol.CanUseCompression: Boolean;
 begin
-  Result := (FSettings.UseSnappyCompression and Snappy_Implemented and fServerknowsSnappy) or //
-  (FSettings.UseZlibCompression and ZLIB_Implemented and fServerknowsZlib);
+  Result :=
+  (FSettings.UseSnappyCompression and Snappy_Implemented and fServerknowsSnappy) or //
+  (FSettings.UseZlibCompression and ZLIB_Implemented and fServerknowsZlib) or
+  (FSettings.UseZStdCompression and ZStd_Implemented and fServerknowsZStd) ;
 end;
 
 procedure TgoMongoProtocol.Compress(var Packet: tBytes);
@@ -1295,6 +1307,25 @@ begin
   begin
     h := @Packet[0];
     DataSize := h.DataSize;
+
+    //Compression
+    //The precedence is Zstd -> Snappy --> Zlib --> none
+
+    if fServerknowsZStd then
+    begin
+      if tZStdCompressor.Compress(h.DataStart, DataSize, compressedsize, Output) then
+      begin
+        SetLength(Packet, sizeof(TOPCompressedHeader) + length(Output));
+        q := @Packet[0];
+        q.OriginalOpCode := q.Header.OpCode;
+        q.Header.OpCode := OP_COMPRESSED;
+        q.Header.MessageLength := length(Packet);
+        q.UncompressedSize := DataSize;
+        q.CompressorID := CompressorID_ZStd;
+        move(Output[0], q.DataStart^, length(Output));
+      end;
+    end
+    else
     if fServerknowsSnappy then
     begin
       if tSnappycompressor.Compress(h.DataStart, DataSize, compressedsize, Output) then
@@ -1323,6 +1354,7 @@ begin
         move(Output[0], q.DataStart^, length(Output));
       end;
     end;
+
     //Else do nothing.
   end;
 end;
@@ -2064,6 +2096,14 @@ begin
             else
               move(Decompressed[0], Target.DataStart^, length(Decompressed));
           end; // case snappy
+
+        CompressorID_ZStd:
+          begin
+            if not tZStdCompressor.Expand(Source.DataStart, Source.CompressedDataSize, Source.UnCompressedDataSize, Decompressed) then
+              Exit(tgoReplyValidationResult.rvrCompressorError)
+            else
+              move(Decompressed[0], Target.DataStart^, length(Decompressed));
+          end; // case zStd
 
         CompressorID_Zlib:
           begin

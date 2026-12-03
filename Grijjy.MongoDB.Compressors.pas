@@ -2,9 +2,10 @@
 
 interface
 
-uses system.SysUtils, system.ZLib, Snappy;
+uses system.SysUtils, system.ZLib, Snappy, Zstd;
 
 function Snappy_Implemented: Boolean;
+function Zstd_Implemented: Boolean;
 
 const
   ZLIB_Implemented = True;
@@ -27,13 +28,59 @@ type
     class function Expand(adata: Pointer; aCompressedSize, aUncompressedSize: Integer; out Output: tBytes): Boolean;
   end;
 
+  // currently support Snappy only under Windows
+  tZstdCompressor = class
+    class function Compress(adata: Pointer; aUncompressedSize: Integer; out aCompressedSize: Integer; out Output: tBytes): Boolean;
+    class function Expand(adata: Pointer; aCompressedSize, aUncompressedSize: Integer; out Output: tBytes): Boolean;
+  end;
+
 implementation
 
 {$HINTS OFF}
 
+
+
+function Zstd_Implemented: Boolean;
+begin
+  result := Zstd.Zstd_Implemented;
+end;
+
 function Snappy_Implemented: Boolean;
 begin
   result := Snappy.Snappy_Implemented;
+end;
+
+
+
+class function tZstdCompressor.Compress(adata: Pointer; aUncompressedSize: Integer; out aCompressedSize: Integer;
+  out Output: tBytes): Boolean;
+begin
+  result := false;
+  setlength(Output, 0);
+  aCompressedSize := 0;
+  if aUncompressedSize <= 0 then
+    Exit;
+
+  if Zstd_Implemented then
+  begin
+    if ZStd_compress(adata, aUncompressedSize, Output) then
+    begin
+      result := True;
+      aCompressedSize := length(Output);
+    end
+    else
+      setlength(Output, 0);
+  end;
+end;
+
+class function tZstdCompressor.Expand(adata: Pointer; aCompressedSize, aUncompressedSize: Integer; out Output: tBytes): Boolean;
+begin
+  result := false;
+  setlength(Output, 0);
+  if aCompressedSize <= 0 then
+    Exit;
+  if Zstd_Implemented then
+    result := ZStd_Uncompress(adata, aCompressedSize, Output, aUncompressedSize);
 end;
 
 class function tSnappyCompressor.Compress(adata: Pointer; aUncompressedSize: Integer; out aCompressedSize: Integer; out Output: tBytes):
@@ -90,7 +137,7 @@ begin
           setlength(Output, ExpandedSize);
           Status := snappy_uncompress(adata, aCompressedSize, @Output[0], ExpandedSize);
           result := (Status = Snappy_OK);
-        end ;
+        end;
       end;
     end;
   end;
